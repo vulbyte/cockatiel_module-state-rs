@@ -1342,7 +1342,7 @@ async fn send_container(write: &Arc<AsyncMutex<WsWriteHalf>>, c: ContainerForEng
 async fn register_commands(write: &Arc<AsyncMutex<WsWriteHalf>>, id: &Arc<AsyncMutex<EngineIdentity>>, flag: &str) {
     let id = id.lock().await.clone();
     let c = ContainerForEngine {
-        version: 2,
+        version: 3,
         auth_token: id.auth,
         module_name: id.module,
         module_instance_uuid7: id.instance,
@@ -1375,7 +1375,7 @@ fn reply_container(id: &EngineIdentity, chat: &ChatMessage, msg: String) -> Cont
         ..Default::default()
     };
     ContainerForEngine {
-        version: 2,
+        version: 3,
         auth_token: id.auth.clone(),
         module_name: id.module.clone(),
         module_instance_uuid7: id.instance.clone(),
@@ -1780,7 +1780,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match container.payload {
                     Some(ModulePayload::AuthVerify(_)) => {
                         let reply = ContainerForEngine {
-                            version: 2,
+                            version: 3,
                             auth_token: id.auth.clone(),
                             module_name: id.module.clone(),
                             module_instance_uuid7: id.instance.clone(),
@@ -1791,7 +1791,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(ModulePayload::MessageInProcess(process)) => {
                         if !process.message_uuid7.is_empty() {
                             let receipt = ContainerForEngine {
-                                version: 2,
+                                version: 3,
                                 auth_token: id.auth.clone(),
                                 module_name: id.module.clone(),
                                 module_instance_uuid7: id.instance.clone(),
@@ -1805,7 +1805,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         let ack = ContainerForEngine {
-                            version: 2,
+                            version: 3,
                             auth_token: id.auth.clone(),
                             module_name: id.module.clone(),
                             module_instance_uuid7: id.instance.clone(),
