@@ -28,32 +28,7 @@
     "run",
     "--release"
   ],
-  "credentials": [
-    {
-      "key": "command_flag",
-      "label": "Command Flag",
-      "list": false,
-      "sensitive": false
-    },
-    {
-      "key": "db_dir",
-      "label": "Database directory",
-      "list": false,
-      "sensitive": false
-    },
-    {
-      "key": "reconnect_base_secs",
-      "label": "Reconnect base (s)",
-      "list": false,
-      "sensitive": false
-    },
-    {
-      "key": "reconnect_max_secs",
-      "label": "Reconnect max (s)",
-      "list": false,
-      "sensitive": false
-    }
-  ],
+  "credentials": [],
   "description": "per-user typed key/value state — !state set/get/list/remove/define with optional type/min/max/options constraints",
   "launch_command": "cargo",
   "min_rank": 0,
