@@ -101,7 +101,6 @@ fn roll_range(lo: i64, hi: i64) -> i64 {
 
 #[derive(Debug, Clone)]
 struct Settings {
-    command_flag: String,
     db_dir: String,
     reconnect_base_secs: u32,
     reconnect_max_secs: u32,
@@ -119,7 +118,6 @@ fn ensure_defaults() -> Settings {
         .and_then(|m| m.as_object())
         .cloned()
         .unwrap_or_default();
-    let command_flag = ms.get("command_flag").and_then(|v| v.as_str()).unwrap_or(DEFAULT_FLAG).to_string();
     let db_dir = ms.get("db_dir").and_then(|v| v.as_str()).unwrap_or(DEFAULT_DB_DIR).to_string();
     let reconnect_base_secs = ms.get("reconnect_base_secs").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(DEFAULT_RECONNECT_BASE_SECS);
     let reconnect_max_secs = ms.get("reconnect_max_secs").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(DEFAULT_RECONNECT_MAX_SECS);
@@ -127,7 +125,6 @@ fn ensure_defaults() -> Settings {
     if let Some(mut root) = root {
         if let Some(obj) = root.as_object_mut() {
             if let Some(ms) = obj.entry("module_specific".to_string()).or_insert_with(|| serde_json::json!({})).as_object_mut() {
-                ms.entry("command_flag".to_string()).or_insert_with(|| serde_json::json!(command_flag));
                 ms.entry("db_dir".to_string()).or_insert_with(|| serde_json::json!(db_dir));
                 ms.entry("reconnect_base_secs".to_string()).or_insert_with(|| serde_json::json!(reconnect_base_secs));
                 ms.entry("reconnect_max_secs".to_string()).or_insert_with(|| serde_json::json!(reconnect_max_secs));
@@ -136,7 +133,7 @@ fn ensure_defaults() -> Settings {
             let _ = std::fs::write("config.json", serde_json::to_string_pretty(&root).unwrap());
         }
     }
-    Settings { command_flag, db_dir, reconnect_base_secs, reconnect_max_secs, schema }
+    Settings { db_dir, reconnect_base_secs, reconnect_max_secs, schema }
 }
 
 fn parse_schema(v: &serde_json::Value) -> HashMap<String, Constraint> {
@@ -739,23 +736,6 @@ fn split_head(s: &str) -> (&str, &str) {
     }
 }
 
-/// Parse the args after `!state` from a raw message, or None if not `!state`.
-fn parse_state_args(raw: &str, flag: &str, name: &str) -> Option<String> {
-    let t = raw.trim_start();
-    let rest = t.strip_prefix(flag)?;
-    let after = rest.trim_start();
-    let head = after.get(..name.len())?;
-    if !head.eq_ignore_ascii_case(name) {
-        return None;
-    }
-    let tail = &after[name.len()..];
-    match tail.chars().next() {
-        None => Some(String::new()),
-        Some(c) if c.is_whitespace() => Some(tail.trim_start().to_string()),
-        _ => None,
-    }
-}
-
 fn discord_guild(raw_data: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(raw_data)
         .ok()
@@ -1339,7 +1319,7 @@ async fn send_container(write: &Arc<AsyncMutex<WsWriteHalf>>, c: ContainerForEng
 /// Register `!state` with the engine AND opt into unknown-command alerts. The
 /// alert opt-in also keeps us in the plain-message fanout (see the engine's
 /// `wants_plain_messages`), which the per-message turn tick relies on.
-async fn register_commands(write: &Arc<AsyncMutex<WsWriteHalf>>, id: &Arc<AsyncMutex<EngineIdentity>>, flag: &str) {
+async fn register_commands(write: &Arc<AsyncMutex<WsWriteHalf>>, id: &Arc<AsyncMutex<EngineIdentity>>) {
     let id = id.lock().await.clone();
     let c = ContainerForEngine {
         version: 3,
@@ -1349,9 +1329,10 @@ async fn register_commands(write: &Arc<AsyncMutex<WsWriteHalf>>, id: &Arc<AsyncM
         payload: Some(EnginePayload::Commands(Commands {
             commands: vec![Command {
                 command_name: STATE_COMMAND.to_string(),
-                command_flag: flag.to_string(),
+                command_flag: String::new(),
                 command_description: "per-character stats, modifiers, triggers, rolls".to_string(),
                 command_flags: vec![],
+                raw_args: String::new(),
             }],
             alert_on_unknown_command: true,
         })),
@@ -1428,6 +1409,7 @@ async fn handle_command(
     stores: &mut Stores,
     settings: &Settings,
     guild: &str,
+    command_flag: &str,
     cmd: StateCmd,
 ) -> Vec<ContainerForEngine> {
     let mut out = Vec::new();
@@ -1447,7 +1429,7 @@ async fn handle_command(
 
     match cmd {
         StateCmd::Help => {
-            let f = &settings.command_flag;
+            let f = command_flag;
             push!(format!(
                 "**stats**: `{f}state stat -char <c> [-c <cat>] -n <name> -v <value>` · \
                  `{f}state modify -char <c> -k <name> -v <value>` · \
@@ -1705,22 +1687,32 @@ async fn handle_message(
     let guild = discord_guild(&chat.raw_data);
     let guild_key = if guild.is_empty() { DM_DB.to_string() } else { guild };
 
-    // A `!state` command does NOT advance a turn.
-    if let Some(args) = parse_state_args(&chat.raw_message, &settings.command_flag, STATE_COMMAND) {
+    // A `state` command does NOT advance a turn.
+    if let Some(cmd) = chat
+        .command
+        .as_ref()
+        .filter(|c| c.command_name.eq_ignore_ascii_case(STATE_COMMAND))
+    {
+        let flag = if cmd.command_flag.is_empty() {
+            DEFAULT_FLAG
+        } else {
+            cmd.command_flag.as_str()
+        };
+        let args = cmd.raw_args.clone();
         let Some(cmd) = parse_state_command(&args) else {
-            // It IS a `!state` message but the arguments were wrong → say why +
+            // It IS a `state` message but the arguments were wrong → say why +
             // how to fix it, rather than staying silent.
             let verb = args.split_whitespace().next().unwrap_or("");
             let msg = if verb.is_empty() {
-                format!("`!{STATE_COMMAND}` needs a subcommand — try `!{STATE_COMMAND} help`.")
+                format!("`{flag}{STATE_COMMAND}` needs a subcommand — try `{flag}{STATE_COMMAND} help`.")
             } else if let Some(usage) = subcommand_usage(&verb.to_ascii_lowercase()) {
-                format!("`!{STATE_COMMAND} {verb}` is incomplete — usage: {usage}")
+                format!("`{flag}{STATE_COMMAND} {verb}` is incomplete — usage: {usage}")
             } else {
-                format!("`{verb}` isn't a `!{STATE_COMMAND}` subcommand — try `!{STATE_COMMAND} help`.")
+                format!("`{verb}` isn't a `{flag}{STATE_COMMAND}` subcommand — try `{flag}{STATE_COMMAND} help`.")
             };
             return vec![reply_container(id, chat, msg)];
         };
-        return handle_command(id, chat, stores, settings, &guild_key, cmd).await;
+        return handle_command(id, chat, stores, settings, &guild_key, flag, cmd).await;
     }
 
     // Otherwise this ordinary message is ONE TURN: advance every modifier.
@@ -1763,7 +1755,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut read = read;
         let mut stores = Stores::new(settings.db_dir.clone());
         loop {
-            register_commands(&write_for_task, &identity_for_task, &settings.command_flag).await;
+            register_commands(&write_for_task, &identity_for_task).await;
             loop {
                 let Some(msg) = read.next().await else { break };
                 let data = match msg {
@@ -1964,19 +1956,36 @@ mod tests {
             "content": text, "author": {"id": "1", "username": "alice"}, "mentions": []
         })
         .to_string();
+        let command = text
+            .trim_start()
+            .strip_prefix('!')
+            .and_then(|rest| {
+                let rest = rest.trim_start();
+                let head = rest.get(..STATE_COMMAND.len())?;
+                let tail = &rest[STATE_COMMAND.len()..];
+                (head.eq_ignore_ascii_case(STATE_COMMAND)
+                    && (tail.is_empty() || tail.starts_with(char::is_whitespace)))
+                    .then(|| Command {
+                        command_name: STATE_COMMAND.to_string(),
+                        command_flag: "!".to_string(),
+                        command_description: String::new(),
+                        command_flags: vec![],
+                        raw_args: tail.trim_start().to_string(),
+                    })
+            });
         ChatMessage {
             platform: "discord".into(),
             raw_data: raw.into_bytes(),
             raw_message: text.into(),
             user_uuid7: "u1".into(),
-            command: None,
+            command,
             user_data: Some(UserData { username: "alice".into(), ..Default::default() }),
             channel_id: "c1".into(),
         }
     }
 
     fn test_settings() -> Settings {
-        Settings { command_flag: "!".into(), db_dir: String::new(), reconnect_base_secs: 1, reconnect_max_secs: 30, schema: HashMap::new() }
+        Settings { db_dir: String::new(), reconnect_base_secs: 1, reconnect_max_secs: 30, schema: HashMap::new() }
     }
 
     fn test_id() -> EngineIdentity {

@@ -94,7 +94,9 @@ the `stats`, `constraints`, and `modifiers` tables. DB files gitignored.
 
 ## Config (`module_specific`)
 
-- `command_flag` — command sigil (default `!`).
+The command prefix is the engine's global `command_token` (examples below use
+`!`); `module_specific.command_flag` is no longer read.
+
 - `db_dir` — per-server DB directory (default `~/.cockatiel/state`).
 - `schema` — optional operator constraints map (see above).
 - `reconnect_base_secs` / `reconnect_max_secs` — reconnect backoff.
